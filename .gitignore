@@ -1,0 +1,11 @@
+/dist/
+/config.yaml
+/auth/
+/*.json
+.env
+*.so
+*.dylib
+*.dll
+*.exe
+/systemone
+/cpa-plugin-openrouter-decisions
