@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -15,9 +16,40 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
+const (
+	origin       = "https://openrouter.ai/api/v1"
+	decisionsPro = "https://decisionsapi.pro/api/v1"
+)
+
 type account struct {
-	key    string
-	models []string
+	key, base           string
+	models, imageModels []string
+}
+
+// Only the credential owner chooses the destination. A malformed override must
+// not fall back to another service with the same bearer token.
+func endpoint(meta map[string]any) string {
+	value, set := meta["base_url"]
+	if !set {
+		return origin
+	}
+	s, _ := value.(string)
+	u, err := url.Parse(strings.TrimSpace(s))
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" {
+		return ""
+	}
+	u.Host = strings.ToLower(strings.TrimSuffix(u.Host, ":443"))
+	u.Path = strings.TrimSuffix(strings.TrimRight(u.Path, "/"), "/decisions")
+	switch u.Host {
+	case "decisionsapi.pro", "openrouter.ai":
+		if u.Path == "/api" {
+			u.Path = "/api/v1"
+		}
+		if u.Path != "/api/v1" {
+			return ""
+		}
+	}
+	return u.String()
 }
 
 // Read both fields from the same record. Never inherit another record's model list.
@@ -28,18 +60,28 @@ func credential(meta map[string]any, storage []byte) account {
 		}
 	}
 	key, _ := meta["api_key"].(string)
-	ids, _ := meta["models"].([]any)
-	a := account{key: strings.TrimSpace(key)}
+	a := account{key: strings.TrimSpace(key), base: endpoint(meta)}
+	if a.base == "" || strings.HasPrefix(a.key, "sk_decisionsapi_") && a.base != decisionsPro || strings.HasPrefix(a.key, "sk-or-") && a.base != origin {
+		return account{}
+	}
+	a.models = modelIDs(meta["models"])
+	a.imageModels = modelIDs(meta["image_models"])
+	return a
+}
+
+func modelIDs(raw any) []string {
+	ids, _ := raw.([]any)
+	var models []string
 	for _, v := range ids {
 		id, ok := v.(string)
-		if !ok || id == "" {
-			return account{}
+		if !ok || id == "" || id != strings.TrimSpace(id) || strings.Contains(id, "*") {
+			return nil
 		}
-		if !slices.Contains(a.models, id) {
-			a.models = append(a.models, id)
+		if !slices.Contains(models, id) {
+			models = append(models, id)
 		}
 	}
-	return a
+	return models
 }
 
 type catalog map[string]pluginapi.ModelInfo
@@ -56,10 +98,29 @@ var cache = struct {
 	entries map[[32]byte]*catalogEntry
 }{entries: make(map[[32]byte]*catalogEntry)}
 
-// The catalog is filtered by OpenRouter for this key. Coalesce concurrent
-// requests for one credential without blocking discovery for other accounts.
-func modelsForKey(key string) (catalog, *pluginabi.Error) {
-	id := sha256.Sum256([]byte(key))
+func decisionModel(id, owner string, images bool) pluginapi.ModelInfo {
+	input := []string{"text"}
+	if images {
+		input = append(input, "image")
+	}
+	return pluginapi.ModelInfo{
+		ID: id, Name: id, DisplayName: id, OwnedBy: owner, Type: "model", Object: "model",
+		SupportedInputModalities: input, SupportedOutputModalities: []string{"decisions"},
+		SupportedGenerationMethods: []string{"decisions"}, SupportsDecisions: true, UserDefined: true,
+	}
+}
+
+func (a account) catalog() (catalog, *pluginabi.Error) {
+	if a.base != origin && a.base != decisionsPro {
+		// An OpenAI /models list mixes chat and Decisions. Only the operator's
+		// explicit list is authoritative for a custom Decisions endpoint.
+		models := make(catalog, len(a.models))
+		for _, id := range a.models {
+			models[id] = decisionModel(id, "decisions", slices.Contains(a.imageModels, id))
+		}
+		return models, nil
+	}
+	id := sha256.Sum256([]byte(a.base + "\x00" + a.key))
 	cache.Lock()
 	now := time.Now()
 	if entry := cache.entries[id]; entry != nil && now.Before(entry.expires) {
@@ -75,7 +136,7 @@ func modelsForKey(key string) (catalog, *pluginabi.Error) {
 	entry := &catalogEntry{ready: make(chan struct{}), expires: now.Add(5 * time.Minute)}
 	cache.entries[id] = entry
 	cache.Unlock()
-	entry.models, entry.err = fetchCatalog(key)
+	entry.models, entry.err = a.fetchCatalog()
 	if entry.err != nil {
 		cache.Lock()
 		delete(cache.entries, id)
@@ -85,22 +146,44 @@ func modelsForKey(key string) (catalog, *pluginabi.Error) {
 	return entry.models, entry.err
 }
 
-func fetchCatalog(key string) (catalog, *pluginabi.Error) {
+func (a account) fetchCatalog() (catalog, *pluginabi.Error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+"/models/user?output_modalities=decisions", nil)
+	path := "/models/user?output_modalities=decisions"
+	if a.base == decisionsPro {
+		path = "/models"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.base+path, nil)
 	if err != nil {
 		return nil, pluginabi.NewError("catalog", "cannot create catalog request", 500)
 	}
-	res, failure := send(req, key)
+	res, failure := send(req, a.key)
 	if failure != nil && failure.HTTPStatus >= 500 && ctx.Err() == nil {
 		// An initial discovery error leaves the auth unregistered until reload.
-		res, failure = send(req.Clone(ctx), key)
+		res, failure = send(req.Clone(ctx), a.key)
 	}
 	if failure != nil {
 		return nil, failure
 	}
 	defer res.Body.Close()
+	decoder := json.NewDecoder(io.LimitReader(res.Body, 8<<20))
+	if a.base == decisionsPro {
+		var response struct {
+			Models []struct {
+				Name string `json:"name"`
+			} `json:"models"`
+		}
+		if decoder.Decode(&response) != nil || response.Models == nil {
+			return nil, pluginabi.NewError("catalog", "invalid DecisionsAPI model catalog", 502)
+		}
+		models := make(catalog, len(response.Models))
+		for _, m := range response.Models {
+			if m.Name != "" {
+				models[m.Name] = decisionModel(m.Name, "decisionsapi.pro", m.Name == "gpt-6-luna")
+			}
+		}
+		return models, nil
+	}
 	var response struct {
 		Data []struct {
 			ID           string   `json:"id"`
@@ -117,7 +200,7 @@ func fetchCatalog(key string) (catalog, *pluginabi.Error) {
 			} `json:"top_provider"`
 		} `json:"data"`
 	}
-	if json.NewDecoder(io.LimitReader(res.Body, 8<<20)).Decode(&response) != nil || response.Data == nil {
+	if decoder.Decode(&response) != nil || response.Data == nil {
 		return nil, pluginabi.NewError("catalog", "invalid OpenRouter model catalog", 502)
 	}
 	models := make(catalog, len(response.Data))

@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ZepiGit/cpa-plugin-openrouter-decisions/internal/decisions"
+	"github.com/ZepiGit/cpa-decisions-plugin/internal/decisions"
 )
 
 func main() {

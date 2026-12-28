@@ -6,7 +6,7 @@ import (
 	"fmt"
 )
 
-var errAnswer = errors.New("incomplete or invalid decision from OpenRouter")
+var errAnswer = errors.New("incomplete or invalid decision from Decisions provider")
 
 // Answers checks question coverage and restores the caller's names, order and
 // choice value types. Evidence, legends, usage and other response fields pass

@@ -30,8 +30,9 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 )
 
+// Keep the installed library, CPA credential type and store ID stable.
 const provider = "openrouter-decisions"
-const version = "1.0.0"
+const version = "1.1.0"
 
 func main() {}
 
@@ -79,8 +80,8 @@ func dispatch(method string, raw []byte) (any, *pluginabi.Error) {
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": pluginapi.Metadata{
-				Name: "OpenRouter Decisions", Version: version, Author: "ZepiGit",
-				GitHubRepository: "https://github.com/ZepiGit/cpa-plugin-openrouter-decisions",
+				Name: "Decisions – Multi-Provider", Version: version, Author: "ZepiGit",
+				GitHubRepository: "https://github.com/ZepiGit/cpa-decisions-plugin",
 			},
 			"capabilities": map[string]any{
 				"model_provider": true, "executor": true, "executor_model_scope": "oauth",
@@ -105,7 +106,7 @@ func dispatch(method string, raw []byte) (any, *pluginabi.Error) {
 		if auth.key == "" || len(auth.models) == 0 {
 			return result, nil
 		}
-		catalog, failure := modelsForKey(auth.key)
+		catalog, failure := auth.catalog()
 		if failure != nil {
 			return nil, failure
 		}
@@ -122,20 +123,20 @@ func dispatch(method string, raw []byte) (any, *pluginabi.Error) {
 		}
 		auth := credential(req.AuthMetadata, req.StorageJSON)
 		if auth.key == "" {
-			return nil, pluginabi.NewError("missing_credential", "OpenRouter credential unavailable", 503)
+			return nil, pluginabi.NewError("missing_credential", "missing or invalid Decisions credential or base_url", 503)
 		}
 		if !slices.Contains(auth.models, req.Model) {
 			return nil, pluginabi.NewError(pluginabi.ErrorCodeModelNotFound, "model not allowed for this credential", 403)
 		}
-		catalog, failure := modelsForKey(auth.key)
+		catalog, failure := auth.catalog()
 		if failure != nil {
 			return nil, failure
 		}
 		model, ok := catalog[req.Model]
 		if !ok {
-			return nil, pluginabi.NewError(pluginabi.ErrorCodeModelNotFound, "model unavailable in OpenRouter Decisions catalog for this key", 403)
+			return nil, pluginabi.NewError(pluginabi.ErrorCodeModelNotFound, "model unavailable in Decisions catalog for this key", 403)
 		}
-		body, failure := execute(req.Payload, auth.key, model)
+		body, failure := auth.execute(req.Payload, model)
 		if failure != nil {
 			return nil, failure
 		}

@@ -100,7 +100,7 @@ func TestDiscoveryTransientFailure(t *testing.T) {
 		}
 		return response(200, `{"data":[{"id":"new/model","endpoints":["/api/v1/decisions"],"architecture":{"output_modalities":["decisions"]}}]}`), nil
 	})
-	models, err := modelsForKey("temporary")
+	models, err := (account{key: "temporary", base: origin}).catalog()
 	if err != nil || !models["new/model"].SupportsDecisions {
 		t.Fatal("failed to register after temporary catalog outage", err)
 	}

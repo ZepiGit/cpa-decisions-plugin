@@ -1,4 +1,4 @@
-module github.com/ZepiGit/cpa-plugin-openrouter-decisions
+module github.com/ZepiGit/cpa-decisions-plugin
 
 go 1.26.10
 

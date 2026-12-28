@@ -12,10 +12,8 @@ import (
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
 
-	"github.com/ZepiGit/cpa-plugin-openrouter-decisions/internal/decisions"
+	"github.com/ZepiGit/cpa-decisions-plugin/internal/decisions"
 )
-
-const origin = "https://openrouter.ai/api/v1"
 
 var client = &http.Client{
 	Timeout:       45 * time.Second,
@@ -28,7 +26,7 @@ func send(req *http.Request, key string) (*http.Response, *pluginabi.Error) {
 	req.Header.Set("Authorization", "Bearer "+key)
 	res, err := client.Do(req)
 	if err != nil {
-		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, "OpenRouter request failed", 502)
+		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, "Decisions request failed", 502)
 	}
 	if res.StatusCode == http.StatusOK {
 		return res, nil
@@ -43,28 +41,42 @@ func send(req *http.Request, key string) (*http.Response, *pluginabi.Error) {
 	case code == 429:
 		kind = pluginabi.ErrorCodeTransientRateLimit
 	case code == 401 || code == 402 || res.StatusCode >= 500:
-		kind = "openrouter_upstream"
+		kind = "decisions_upstream"
 	}
-	failure := pluginabi.NewError(kind, fmt.Sprintf("OpenRouter: HTTP %d (%s)", res.StatusCode, http.StatusText(res.StatusCode)), code)
+	failure := pluginabi.NewError(kind, fmt.Sprintf("Decisions: HTTP %d (%s)", res.StatusCode, http.StatusText(res.StatusCode)), code)
 	failure.RetryAfterSeconds, _ = strconv.Atoi(res.Header.Get("Retry-After"))
 	return nil, failure
 }
 
-func execute(raw []byte, key string, model pluginapi.ModelInfo) ([]byte, *pluginabi.Error) {
-	request, err := decisions.Translate(raw, model.ID, model.SupportedInputModalities)
+type decisionRequest interface {
+	Answers([]byte) ([]byte, error)
+}
+
+func (a account) execute(raw []byte, model pluginapi.ModelInfo) ([]byte, *pluginabi.Error) {
+	var request decisionRequest
+	var err error
+	limit := decisions.MaxBody
+	if a.base == origin {
+		request, err = decisions.Translate(raw, model.ID, model.SupportedInputModalities)
+	} else {
+		if a.base == decisionsPro {
+			limit = 20 << 20
+		}
+		request, err = decisions.OpenAI(raw, model.ID, model.SupportedInputModalities, a.base == decisionsPro)
+	}
 	if err != nil {
 		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, err.Error(), 400)
 	}
 	body, err := json.Marshal(request)
-	if err != nil || len(body) > decisions.MaxBody {
+	if err != nil || len(body) > limit {
 		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, "invalid or oversized Decisions payload", 413)
 	}
-	req, err := http.NewRequest(http.MethodPost, origin+"/decisions", bytes.NewReader(body))
+	req, err := http.NewRequest(http.MethodPost, a.base+"/decisions", bytes.NewReader(body))
 	if err != nil {
 		return nil, pluginabi.NewError("invalid_request", "cannot create Decisions request", 500)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	res, failure := send(req, key)
+	res, failure := send(req, a.key)
 	if failure != nil {
 		return nil, failure
 	}
@@ -72,7 +84,7 @@ func execute(raw []byte, key string, model pluginapi.ModelInfo) ([]byte, *plugin
 	const maxResponse = 4 << 20
 	resp, err := io.ReadAll(io.LimitReader(res.Body, maxResponse+1))
 	if err != nil || len(resp) > maxResponse {
-		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, "invalid or oversized OpenRouter response", 502)
+		return nil, pluginabi.NewError(pluginabi.ErrorCodeRequestScoped, "invalid or oversized Decisions response", 502)
 	}
 	out, err := request.Answers(resp)
 	if err != nil {

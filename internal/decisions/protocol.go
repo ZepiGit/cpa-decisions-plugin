@@ -59,21 +59,23 @@ func Frame(raw []byte, allowed []string) ([]byte, error) {
 }
 
 type item struct {
-	Name         string `json:"name"`
-	Type         string `json:"type"`
-	Instructions any    `json:"instructions"`
-	Criteria     any    `json:"criteria"`
-	Choices      []struct {
-		Value       any `json:"value"`
-		Description any `json:"description"`
-	} `json:"choices"`
-	Levels   []level        `json:"levels"`
-	Question map[string]any `json:"question"`
+	Name         string         `json:"name"`
+	Type         string         `json:"type"`
+	Instructions any            `json:"instructions,omitempty"`
+	Criteria     any            `json:"criteria,omitempty"`
+	Choices      []choice       `json:"choices,omitempty"`
+	Levels       []level        `json:"levels,omitempty"`
+	Question     map[string]any `json:"question,omitempty"`
+}
+
+type choice struct {
+	Value       any `json:"value"`
+	Description any `json:"description,omitempty"`
 }
 
 type level struct {
 	Label       string `json:"label"`
-	Description string `json:"description"`
+	Description string `json:"description,omitempty"`
 }
 
 type binding struct {
@@ -109,26 +111,36 @@ func decode(raw []byte, dst any) bool {
 	return err == io.EOF
 }
 
-func Translate(raw []byte, model string, modalities []string) (*Request, error) {
-	var src struct {
-		Model     string                    `json:"model"`
-		Input     any                       `json:"input"`
-		Questions []item                    `json:"questions"`
-		Native    bool                      `json:"systemone"`
-		Images    []string                  `json:"images"`
-		Assets    map[string]map[string]any `json:"assets"`
-		Stream    bool                      `json:"stream"`
-	}
+type envelope struct {
+	Model     string                    `json:"model"`
+	Input     any                       `json:"input"`
+	Questions []item                    `json:"questions"`
+	Native    bool                      `json:"systemone"`
+	Images    []string                  `json:"images"`
+	Assets    map[string]map[string]any `json:"assets"`
+	Stream    bool                      `json:"stream"`
+}
+
+func parse(raw []byte, model string, limit int) (*envelope, error) {
+	var src envelope
 	if len(raw) > MaxBody || !decode(raw, &src) || src.Stream || model == "" || src.Model != model {
 		return nil, errors.New("expected a non-streaming Decisions request for the authorized model")
 	}
-	if limit := questionLimit(model); len(src.Questions) == 0 || len(src.Questions) > limit {
+	if len(src.Questions) == 0 || len(src.Questions) > limit {
 		return nil, fmt.Errorf("expected 1-%d questions", limit)
 	}
 	switch src.Input.(type) {
 	case string, []any, map[string]any:
 	default:
 		return nil, errors.New("expected string, object or array input")
+	}
+	return &src, nil
+}
+
+func Translate(raw []byte, model string, modalities []string) (*Request, error) {
+	src, err := parse(raw, model, questionLimit(model))
+	if err != nil {
+		return nil, err
 	}
 	raven := isRaven(model)
 	jev := strings.HasPrefix(strings.TrimPrefix(model, "~"), "typesafe/jev-")
@@ -280,7 +292,45 @@ func ravenQuestion(kind string, criteria any) error {
 	return nil
 }
 
+func (q item) validate() error {
+	switch q.Type {
+	case "predicate", "noul":
+	case "choice":
+		if len(q.Choices) < 2 {
+			return errors.New("choice requires at least two options")
+		}
+		seen := make(map[string]bool, len(q.Choices))
+		for _, opt := range q.Choices {
+			switch opt.Value.(type) {
+			case string, bool, json.Number:
+			default:
+				return errors.New("invalid choice value")
+			}
+			label := fmt.Sprint(opt.Value)
+			if seen[label] || strings.TrimSpace(label) == "" {
+				return errors.New("expected unique nonempty choice values")
+			}
+			seen[label] = true
+		}
+	case "score":
+		if len(q.Levels) < 2 {
+			return errors.New("score requires at least two levels")
+		}
+		for _, l := range q.Levels {
+			if l.Label == "" {
+				return errors.New("empty score level")
+			}
+		}
+	default:
+		return errors.New("expected predicate, choice or score")
+	}
+	return nil
+}
+
 func convert(q item) (map[string]any, []any, error) {
+	if err := q.validate(); err != nil {
+		return nil, nil, err
+	}
 	out := map[string]any{"type": q.Type}
 	if q.Instructions != nil {
 		out["instructions"] = q.Instructions
@@ -293,35 +343,17 @@ func convert(q item) (map[string]any, []any, error) {
 			out["criteria"] = q.Criteria
 		}
 	case "choice":
-		if len(q.Choices) < 2 {
-			return nil, nil, errors.New("choice requires at least two options")
-		}
 		criteria := make(map[string]any, len(q.Choices))
 		values = make([]any, 0, len(q.Choices))
 		for _, opt := range q.Choices {
-			switch opt.Value.(type) {
-			case string, bool, json.Number:
-			default:
-				return nil, nil, errors.New("invalid choice value")
-			}
-			label := fmt.Sprint(opt.Value)
-			if _, dup := criteria[label]; dup || strings.TrimSpace(label) == "" {
-				return nil, nil, errors.New("expected unique nonempty choice values")
-			}
-			criteria[label] = opt.Description
+			criteria[fmt.Sprint(opt.Value)] = opt.Description
 			values = append(values, opt.Value)
 		}
 		out["criteria"] = criteria
 	case "score":
-		if len(q.Levels) < 2 {
-			return nil, nil, errors.New("score requires at least two levels")
-		}
 		labels := make([]any, len(q.Levels))
 		values = make([]any, len(q.Levels))
 		for i, level := range q.Levels {
-			if level.Label == "" {
-				return nil, nil, errors.New("empty score level")
-			}
 			guidance := level.Label
 			if level.Description != "" {
 				guidance += ": " + level.Description
@@ -329,8 +361,6 @@ func convert(q item) (map[string]any, []any, error) {
 			labels[i], values[i] = guidance, i
 		}
 		out["criteria"] = labels
-	default:
-		return nil, nil, errors.New("expected predicate, choice or score")
 	}
 	return out, values, nil
 }

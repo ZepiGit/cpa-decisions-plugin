@@ -8,4 +8,4 @@
 *.dll
 *.exe
 /systemone
-/cpa-plugin-openrouter-decisions
+/cpa-decisions-plugin

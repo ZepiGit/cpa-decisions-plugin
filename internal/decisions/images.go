@@ -92,6 +92,8 @@ type mediaPolicy struct {
 	modalities []string
 	resize     bool
 	noPadding  bool
+	openAI     bool
+	maxBytes   int
 }
 
 var (
@@ -244,6 +246,13 @@ func (p mediaPolicy) imagePart(part map[string]any) error {
 	if len(part) != 2 || len(imageURL) > 1 && (len(imageURL) != 2 || imageURL["detail"] == nil) {
 		return errImage
 	}
+	if p.openAI {
+		part["type"], part["image_url"] = "input_image", url
+		if detail, ok := imageURL["detail"]; ok {
+			part["detail"] = detail
+		}
+		return nil
+	}
 	part["type"], part["image_url"] = "image_url", imageURL
 	return nil
 }
@@ -296,7 +305,7 @@ func (p mediaPolicy) checkedImage(format, content string) (string, error) {
 		return "", errImage
 	}
 	data, err := base64.StdEncoding.Strict().DecodeString(content)
-	if err != nil {
+	if err != nil || p.maxBytes > 0 && len(data) > p.maxBytes {
 		return "", errImage
 	}
 	cfg, actual, err := image.DecodeConfig(bytes.NewReader(data))
