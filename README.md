@@ -22,7 +22,9 @@ plugins:
 
 ## Configure providers
 
-Create one JSON file per key in `oauth.auth-dir` (default `~/.cli-proxy-api`, owner-only permissions). Use distinct model IDs across providers to avoid CPA rotating between them.
+**Web UI (v1.2.0+):** Open **Decisions · Providers** in the Management Center sidebar. Unlock with the CPA management key, then add a provider or select one to edit. Enter the HTTPS base URL, upstream API key and model IDs. Leave the key blank to keep it on the same endpoint. Changing the URL requires entering a key. The plugin configuration sheet sets the default URL for new entries only.
+
+**Manual setup:** Create one JSON file per key in `oauth.auth-dir` (default `~/.cli-proxy-api`, owner-only permissions). Use distinct model IDs across providers to avoid CPA rotating between them.
 
 **[OpenRouter](https://openrouter.ai/api/v1/models?output_modalities=decisions)** (default):
 

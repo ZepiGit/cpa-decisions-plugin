@@ -7,6 +7,17 @@ package main
 typedef struct { void *ptr; size_t len; } buffer;
 typedef struct {
     uint32_t version;
+    void *ctx;
+    int (*call)(void *, const char *, const uint8_t *, size_t, buffer *);
+    void (*release)(void *, size_t);
+} host_api;
+static int host_request(host_api *host, char *method, uint8_t *data, size_t len, buffer *out) {
+    if (!host || !host->call || !host->release) return 1;
+    return host->call(host->ctx, method, data, len, out);
+}
+static void host_release(host_api *host, buffer out) { host->release(out.ptr, out.len); }
+typedef struct {
+    uint32_t version;
     int (*call)(char *, uint8_t *, size_t, buffer *);
     void (*release)(void *, size_t);
     void (*shutdown)(void);
@@ -24,6 +35,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"sync/atomic"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -32,16 +44,19 @@ import (
 
 // Keep the installed library, CPA credential type and store ID stable.
 const provider = "openrouter-decisions"
-const version = "1.1.0"
+const version = "1.2.0"
+
+var hostAPI atomic.Pointer[C.host_api]
 
 func main() {}
 
 //export cliproxy_plugin_init
-func cliproxy_plugin_init(host *C.uint32_t, out *C.plugin_api) C.int {
+func cliproxy_plugin_init(host *C.host_api, out *C.plugin_api) C.int {
 	abi := C.uint32_t(pluginabi.ABIVersion)
-	if host == nil || *host != abi || out == nil {
+	if host == nil || host.version != abi || out == nil {
 		return 1
 	}
+	hostAPI.Store(host)
 	C.bind_plugin(out, abi)
 	return 0
 }
@@ -74,21 +89,51 @@ func decisionsCall(method *C.char, data *C.uint8_t, size C.size_t, out *C.buffer
 	return 0
 }
 
+func callHost(method string, request, result any) bool {
+	raw, err := json.Marshal(request)
+	if err != nil {
+		return false
+	}
+	name := C.CString(method)
+	defer C.free(unsafe.Pointer(name))
+	host := hostAPI.Load()
+	var out C.buffer
+	status := C.host_request(host, name, (*C.uint8_t)(unsafe.Pointer(&raw[0])), C.size_t(len(raw)), &out)
+	if out.ptr == nil {
+		return false
+	}
+	defer C.host_release(host, out)
+	response := struct {
+		OK     bool `json:"ok"`
+		Result any  `json:"result"`
+	}{Result: result}
+	return status == 0 && json.Unmarshal(unsafe.Slice((*byte)(out.ptr), int(out.len)), &response) == nil && response.OK
+}
+
 func dispatch(method string, raw []byte) (any, *pluginabi.Error) {
 	switch method {
 	case pluginabi.MethodPluginRegister, pluginabi.MethodPluginReconfigure:
+		if !configureManagement(raw) {
+			return nil, pluginabi.NewError("invalid_config", "Invalid new_provider_base_url: use an HTTPS API root or Decisions endpoint", 400)
+		}
 		return map[string]any{
 			"schema_version": pluginabi.SchemaVersion,
 			"metadata": pluginapi.Metadata{
 				Name: "Decisions – Multi-Provider", Version: version, Author: "ZepiGit",
 				GitHubRepository: "https://github.com/ZepiGit/cpa-decisions-plugin",
+				ConfigFields: []pluginapi.ConfigField{{Name: "new_provider_base_url", Type: pluginapi.ConfigFieldTypeString, Default: origin,
+					Description: "Default for NEW providers only. Open Decisions · Providers in the sidebar to manage each Base URL, API key and model list."}},
 			},
 			"capabilities": map[string]any{
-				"model_provider": true, "executor": true, "executor_model_scope": "oauth",
+				"model_provider": true, "executor": true, "executor_model_scope": "oauth", "management_api": true,
 				"executor_input_formats":  []string{"openai-decisions"},
 				"executor_output_formats": []string{"openai-decisions"},
 			},
 		}, nil
+	case pluginabi.MethodManagementRegister:
+		return managementRoutes(), nil
+	case pluginabi.MethodManagementHandle:
+		return manage(raw, callHost), nil
 	case pluginabi.MethodPluginQuiesce, pluginabi.MethodPluginShutdown:
 		client.CloseIdleConnections()
 		return struct{}{}, nil

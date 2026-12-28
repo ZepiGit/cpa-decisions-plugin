@@ -12,7 +12,7 @@ out=$PWD/dist
 cp LICENSE "$work/"
 {
   cat "$(go env GOROOT)/LICENSE"
-  for dep in github.com/router-for-me/CLIProxyAPI/v8 github.com/MoeForge/moego golang.org/x/image; do
+  for dep in github.com/router-for-me/CLIProxyAPI/v8 github.com/MoeForge/moego golang.org/x/image gopkg.in/yaml.v3; do
     printf '\n%s\n' "$dep"
     cat "$(go list -m -f '{{.Dir}}' "$dep")/LICENSE"
   done

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Decisions · Providers</title>
+<style>
+:root {color-scheme:light dark;--bg:#fafafa;--card:white;--fg:#202127;--muted:#636675;--line:#dedfe4;--accent:#225bc8;--warn:#b52f35;--ok:#167049;font:15px/1.5 system-ui,sans-serif}
+@media(prefers-color-scheme:dark){:root{--bg:#141416;--card:#1d1d21;--fg:#f0f0f2;--muted:#b3b4be;--line:#404049;--accent:#98baff;--warn:#ff9999;--ok:#86dbaf}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg)}main{max-width:780px;padding:24px;margin:auto}h1{font-size:24px;letter-spacing:-.03em;margin:0}h2{font-size:18px;margin:0 0 15px}p,small{color:var(--muted);margin:4px 0 12px}small{display:block;font-size:13px}section,form{padding:20px;border:1px solid var(--line);border-radius:14px;background:var(--card);margin-top:16px}label{display:block;font-weight:550;margin-top:12px}input,button,select,textarea{font:inherit;color:inherit;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:10px 12px}input:not([type=checkbox]),textarea,select{width:100%;margin:5px 0 3px}input:focus-visible,textarea:focus-visible,button:focus-visible,select:focus-visible{outline:2px solid var(--accent)}textarea{resize:vertical;font:14px/1.5 ui-monospace,monospace}button{cursor:pointer;font-weight:550;white-space:nowrap}button:hover{border-color:var(--accent)}button.primary{color:var(--bg);background:var(--accent);border-color:var(--accent)}button:disabled{opacity:.55;cursor:wait}.row{display:flex;align-items:center;gap:12px;justify-content:space-between}.row select{min-width:0}#status{margin-top:14px;color:var(--ok);overflow-wrap:anywhere}#status.error{color:var(--warn)}#unlock{max-width:520px}fieldset{margin:0;padding:0;border:0;min-width:0}input[type=checkbox]{accent-color:var(--accent)}.actions{margin-top:18px;border-top:1px solid var(--line);padding-top:16px}.actions label{margin:0}@media(max-width:500px){main{padding:12px}form,section{padding:14px}.row{flex-wrap:wrap}h1{font-size:21px}}
+</style>
+<main>
+<div class="row"><h1>Decisions · Providers</h1><button id="lock" hidden>Lock</button></div>
+<p>Set the destination, API key and allowed models for each connection.</p>
+<form id="unlock" autocomplete="off">
+<h2>Connect to CLIProxyAPI</h2>
+<label for="admin">Management key</label>
+<input id="admin" type="password" autocomplete="off" required>
+<small>Use the key for the Management Center, not your provider key. It stays in memory until you lock or leave this page.</small>
+<button class="primary">Unlock providers</button>
+</form>
+<div id="workspace" hidden>
+<section><label for="list" style="margin:0">Connection</label><div class="row"><select id="list"></select><button id="add">Add provider</button></div></section>
+<form id="edit" autocomplete="off"><fieldset id="fields">
+<h2 id="heading">New provider</h2>
+<label for="label">Provider name</label><input id="label" maxlength="100" placeholder="My provider" required>
+<label for="base">Base URL</label><input id="base" type="url" pattern="https://.*" spellcheck="false" required>
+<small>HTTPS API root or full /decisions endpoint. A URL change requires a new key.</small>
+<label for="key">Provider API key</label><input id="key" type="password" autocomplete="new-password" spellcheck="false">
+<small id="hint"></small>
+<label for="models">Models</label><textarea rows="2" id="models" spellcheck="false" required placeholder="One model ID per line"></textarea>
+<small>Exact model IDs, separated by commas or new lines. Use distinct IDs across providers.</small>
+<div id="imageGroup"><label for="images">Image models (optional)</label><textarea rows="2" id="images" spellcheck="false"></textarea><small>List only models above that accept inline images.</small></div>
+<div class="row actions"><label><input id="enabled" type="checkbox" checked> Enabled</label><button class="primary" id="save">Save provider</button></div>
+</fieldset></form>
+</div>
+<div role="status" id="status"></div>
+</main>
+<script>
+'use strict';
+const $ = id => document.getElementById(id);
+const plugin = 'openrouter-decisions';
+const api = '/v8/management/';
+let headers, providers = [], defaultURL, current;
+function report(message, error=false){ $('status').className=error?'error':''; $('status').textContent=message; }
+function lock(){
+  headers=null; providers=[]; current=null; $('list').replaceChildren(); $('edit').reset(); $('unlock').reset();
+  $('workspace').hidden=$('lock').hidden=true; $('unlock').hidden=false; report('');
+}
+$('lock').onclick=lock;
+window.addEventListener('pagehide',lock);
+async function request(path,body){
+  const response=await fetch(api+path,{method:body?'POST':'GET',headers,body:body?JSON.stringify(body):undefined,redirect:'error',cache:'no-store',credentials:'omit'});
+  if(response.status===401 || response.status===403){ lock(); throw Error('Management access denied. Check your management key.'); }
+  const value=await response.json();
+  if(!response.ok) throw Error(typeof value==='string'?value:'Could not access the provider settings. Lock and reconnect.');
+  return value;
+}
+const route='plugin-routes/'+plugin+'/plugins/'+plugin+'/accounts';
+function endpointChanged(){
+  const changed=!current || $('base').value.trim()!==current.base_url;
+  $('key').required=changed;
+  $('hint').textContent=changed?'Enter a key issued for this provider.':'Key stored. Leave blank to keep it or enter a replacement.';
+  $('imageGroup').hidden=/^https:\/\/(openrouter\.ai|decisionsapi\.pro)(:443)?\//i.test($('base').value);
+}
+$('base').oninput=endpointChanged;
+function show(id){
+  current=providers.find(p=>p.id===id);
+  $('list').value=current?.id || ''; $('heading').textContent=current?'Edit provider':'New provider';
+  $('label').value=current?.label || ''; $('base').value=current?.base_url ?? defaultURL; $('key').value='';
+  $('models').value=(current?.models||[]).join('\n'); $('images').value=(current?.image_models||[]).join('\n');
+  $('enabled').checked=!current?.disabled; endpointChanged(); report('');
+}
+$('list').onchange=()=>show($('list').value);
+$('add').onclick=()=>{show('');$('label').focus()};
+async function load(id){
+  const result=await request(route);
+  if(!headers)return;
+  providers=result.providers; defaultURL=result.default_base_url;
+  $('list').replaceChildren(...providers.map(p=>new Option(p.label+(p.disabled?' (disabled)':''),p.id)),new Option('New provider',''));
+  $('workspace').hidden=$('lock').hidden=false; $('unlock').hidden=true; show(id??providers[0]?.id);
+}
+$('unlock').onsubmit=async e=>{
+  e.preventDefault(); const button=e.submitter; button.disabled=true;
+  headers={Authorization:'Bearer '+$('admin').value.trim(),'Content-Type':'application/json'}; $('admin').value='';
+  try{
+    const data=await request('plugins'); const info=data.plugins.find(p=>p.id===plugin && p.effective_enabled);
+    if(!info?.runtime_generation)throw Error('Enable the Decisions plugin first.');
+    headers['X-CPA-Plugin-Generation']=String(info.runtime_generation);
+    if(info.artifact_sha256)headers['X-CPA-Plugin-SHA256']=info.artifact_sha256;
+    await load();
+  }catch(err){lock();report(err.message,true)}finally{button.disabled=false}
+};
+const ids=id=>$(id).value.split(/[,\n]/).map(s=>s.trim()).filter(Boolean);
+$('edit').onsubmit=async e=>{
+  e.preventDefault();
+  const data={id:current?.id||'',label:$('label').value.trim(),base_url:$('base').value.trim(),api_key:$('key').value.trim(),models:ids('models'),image_models:$('imageGroup').hidden?[]:ids('images'),disabled:!$('enabled').checked};
+  $('fields').disabled=$('list').disabled=$('add').disabled=true; report('Saving…');
+  try{
+    await request(route,data); $('key').value=''; if(!headers)return;
+    await load(data.id); if(!headers)return;
+    if(!data.id)show(providers.find(p=>p.label===data.label)?.id);
+    report('Provider saved. Check /v1/models for registered models.');
+  }catch(err){report(err.message,true)}finally{$('fields').disabled=$('list').disabled=$('add').disabled=false}
+};
+</script>
+</html>
