@@ -10,7 +10,7 @@ Use **OpenRouter** and **any other provider that supports the OpenAI Decisions A
 
 ## Install
 
-Use plugin-enabled CLIProxyAPI 8.1.39 or later on Linux (glibc amd64/arm64) or Windows (amd64). Install **Decisions – Multi-Provider** from the store if listed, or check your [release ZIP](https://github.com/ZepiGit/cpa-decisions-plugin/releases/latest) against `checksums.txt` and extract the library into `plugins.dir`. Set a client key in `access.api-keys` and merge this into `config.yaml`:
+Use plugin-enabled CLIProxyAPI 8.1.39 or later on Linux (glibc), macOS 12 or later, or Windows, each on amd64 or arm64. Install **Decisions – Multi-Provider** from the store if listed, or check your [release ZIP](https://github.com/ZepiGit/cpa-decisions-plugin/releases/latest) against `checksums.txt` and extract the library into `plugins.dir`. Set a client key in `access.api-keys` and merge this into `config.yaml`:
 
 ```yaml
 plugins:
